@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -97,6 +98,7 @@ func newHandlerWith(t *testing.T, opts httpapi.Options) http.Handler {
 		Sessions:   sqlite.NewSessionRepository(db),
 		Hasher:     argon2id.New(argon2id.Params{MemoryKiB: 64, Iterations: 1, Parallelism: 1, SaltLen: 16, KeyLen: 32}),
 		Tokens:     token.Generator{},
+		Features:   sqlite.NewFeatureRepository(db),
 		SessionTTL: time.Hour,
 	})
 	if err != nil {
@@ -240,6 +242,70 @@ func TestFullFlow(t *testing.T) {
 	res = anon.expect("POST", "/api/auth/login", `{"username":"bob","password":"password2"}`, 429)
 	if res.header.Get("Retry-After") == "" {
 		t.Fatal("missing Retry-After")
+	}
+}
+
+func TestFeatures(t *testing.T) {
+	h := newHandler(t)
+	anon := &client{t: t, h: h}
+	anon.expect("GET", "/api/features", "", 401)
+	anon.expect("PATCH", "/api/features/music", `{"enabled":false}`, 401)
+	// The Content-Type check comes before authentication (docs/api.md).
+	if res := anon.do("PATCH", "/api/features/music", `{"enabled":false}`, map[string]string{"Content-Type": "text/plain"}); res.status != 415 {
+		t.Fatalf("anonymous text/plain: status %d", res.status)
+	}
+
+	admin := &client{t: t, h: h}
+	admin.expect("POST", "/api/setup", `{"username":"admin","password":"password1"}`, 201)
+	admin.expect("POST", "/api/users", `{"username":"bob","password":"password2"}`, 201)
+	bob := &client{t: t, h: h}
+	bob.expect("POST", "/api/auth/login", `{"username":"bob","password":"password2"}`, 200)
+
+	keys := func(res response) []any {
+		t.Helper()
+		list, _ := res.body["features"].([]any)
+		var out []any
+		for _, f := range list {
+			m := f.(map[string]any)
+			out = append(out, m["key"], m["available"], m["enabled"])
+		}
+		return out
+	}
+	want := []any{"files", false, true, "videos", false, true, "music", false, true, "devices", false, true, "console", false, true}
+	if got := keys(bob.expect("GET", "/api/features", "", 200)); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("features = %v", got)
+	}
+
+	// Only admins may toggle; the change persists and is visible to everyone.
+	bob.expect("PATCH", "/api/features/music", `{"enabled":false}`, 403)
+	bob.expect("PATCH", "/api/features/nope", `{"enabled":false}`, 403) // no key probing
+	res := admin.expect("PATCH", "/api/features/music", `{"enabled":false}`, 200)
+	if f, _ := res.body["feature"].(map[string]any); f["key"] != "music" || f["enabled"] != false || f["available"] != false {
+		t.Fatalf("patch body %s", res.raw)
+	}
+	want[8] = false
+	if got := keys(bob.expect("GET", "/api/features", "", 200)); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("features after toggle = %v", got)
+	}
+	admin.expect("PATCH", "/api/features/music", `{"enabled":true}`, 200)
+
+	// Validation.
+	admin.expect("PATCH", "/api/features/nope", `{"enabled":false}`, 404)
+	for _, body := range []string{
+		``, `null`, `[]`, `{}`, `{"enabled":null}`, `{"enabled":"no"}`, `{"enabled":0}`, `{"enabled":true,"x":1}`,
+	} {
+		res := admin.expect("PATCH", "/api/features/music", body, 400)
+		if body == `{}` || body == `{"enabled":null}` || body == `{"enabled":0}` {
+			if res.body["error"] != `"enabled" must be true or false` {
+				t.Fatalf("%s: error %s", body, res.raw)
+			}
+		}
+	}
+	if res := admin.do("PATCH", "/api/features/music", `{"enabled":false}`, map[string]string{"Content-Type": "text/plain"}); res.status != 415 {
+		t.Fatalf("text/plain: status %d", res.status)
+	}
+	if res := admin.do("POST", "/api/features/music", `{}`, nil); res.status != 405 || res.header.Get("Allow") != "PATCH" {
+		t.Fatalf("POST: status %d, Allow %q", res.status, res.header.Get("Allow"))
 	}
 }
 

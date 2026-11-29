@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"pimed/internal/app"
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/user"
 )
 
@@ -140,4 +141,44 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	a.log.InfoContext(r.Context(), "user created", "user", u.Username, "role", u.Role, "by", actor.Username)
 	writeJSON(w, http.StatusCreated, userResponse{User: toUserDTO(u)})
+}
+
+func (a *api) listFeatures(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	features, err := a.svc.ListFeatures(r.Context(), actor)
+	if err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	resp := featuresResponse{Features: make([]featureDTO, 0, len(features))}
+	for _, f := range features {
+		resp.Features = append(resp.Features, toFeatureDTO(f))
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (a *api) setFeature(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	var req setFeatureRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	// Decoded by hand so that missing, null and non-boolean values share one message.
+	var enabled bool
+	switch string(req.Enabled) {
+	case "true":
+		enabled = true
+	case "false":
+	default:
+		writeError(w, http.StatusBadRequest, `"enabled" must be true or false`)
+		return
+	}
+	f, err := a.svc.SetFeatureEnabled(r.Context(), actor, feature.Key(r.PathValue("key")), enabled)
+	if err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "feature toggled", "feature", f.Key, "enabled", f.Enabled, "by", actor.Username)
+	writeJSON(w, http.StatusOK, featureResponse{Feature: toFeatureDTO(f)})
 }

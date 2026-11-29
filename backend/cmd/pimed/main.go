@@ -70,6 +70,7 @@ func run() error {
 		Sessions:   sqlite.NewSessionRepository(db),
 		Hasher:     argon2id.New(argon2id.DefaultParams()),
 		Tokens:     token.Generator{},
+		Features:   sqlite.NewFeatureRepository(db),
 		SessionTTL: cfg.SessionTTL,
 	})
 	if err != nil {

@@ -20,7 +20,8 @@
 		info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm0-6v-5m0-3h.01',
 		alert: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zm0-14v5m0 3h.01',
 		'chevron-right': 'm9 6 6 6-6 6',
-		refresh: 'M21 12a9 9 0 1 1-2.64-6.36M21 4v5h-5'
+		refresh: 'M21 12a9 9 0 1 1-2.64-6.36M21 4v5h-5',
+		sliders: 'M4 6h9m4 0h3M4 12h3m4 0h9M4 18h11m4 0h1M15 4v4M9 10v4M17 16v4'
 	} as const;
 
 	export type IconName = keyof typeof PATHS;

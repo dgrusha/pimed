@@ -3,22 +3,41 @@
 	import Badge from '../atoms/Badge.svelte';
 
 	/**
-	 * Large PS4-style dashboard card. Renders a link when `href` is set, otherwise a
-	 * button (e.g. a "Coming soon" tile). Focus/hover scale + glow.
+	 * Large PS4-style dashboard card linking to `href`. Focus/hover scale + glow.
+	 * - `disabled`: greyed out and not a link, but still focusable (`data-tile`) so CardRow
+	 *   keyboard navigation reaches it; announced as `aria-disabled`.
+	 * - `loading`: neutral pulsing placeholder while its state is unknown; hidden from
+	 *   assistive tech and skipped by keyboard navigation (mark the row `busy`).
 	 */
 	interface Props {
 		title: string;
 		description?: string;
 		icon: IconName;
-		href?: string;
-		onclick?: () => void;
-		/** Small badge in the corner, e.g. "Coming soon". */
+		href: string;
+		/** Greyed out and not clickable (e.g. a feature that is unavailable or turned off). */
+		disabled?: boolean;
+		/** Placeholder look while loading; takes precedence over `disabled`. */
+		loading?: boolean;
+		/** Small badge in the corner, e.g. "Coming soon". Not shown while loading. */
 		badge?: string;
 		/** Hue for the tile's gradient artwork. */
 		hue?: number;
 	}
 
-	let { title, description, icon, href, onclick, badge, hue = 220 }: Props = $props();
+	let {
+		title,
+		description,
+		icon,
+		href,
+		disabled = false,
+		loading = false,
+		badge,
+		hue = 220
+	}: Props = $props();
+
+	function handleDisabledKeydown(event: KeyboardEvent) {
+		if (event.key === ' ') event.preventDefault(); // don't scroll the page
+	}
 </script>
 
 {#snippet inner()}
@@ -29,17 +48,29 @@
 		<span class="title">{title}</span>
 		{#if description}<span class="description">{description}</span>{/if}
 	</span>
-	{#if badge}<span class="badge"><Badge>{badge}</Badge></span>{/if}
+	{#if badge && !loading}<span class="badge"><Badge>{badge}</Badge></span>{/if}
 {/snippet}
 
-{#if href}
+{#if loading}
+	<div class="tile placeholder" aria-hidden="true">
+		{@render inner()}
+	</div>
+{:else if disabled}
+	<div
+		class="tile disabled"
+		role="link"
+		aria-disabled="true"
+		tabindex="0"
+		style:--hue={hue}
+		onkeydown={handleDisabledKeydown}
+		data-tile
+	>
+		{@render inner()}
+	</div>
+{:else}
 	<a class="tile" {href} style:--hue={hue} data-tile>
 		{@render inner()}
 	</a>
-{:else}
-	<button type="button" class="tile inert" style:--hue={hue} {onclick} data-tile>
-		{@render inner()}
-	</button>
 {/if}
 
 <style>
@@ -84,24 +115,50 @@
 		text-decoration: none;
 	}
 
-	.tile.inert {
-		align-items: stretch;
+	.tile.disabled,
+	.tile.placeholder {
+		cursor: default;
+		box-shadow: none;
+		background: linear-gradient(160deg, hsl(0 0% 18% / 0.9), hsl(0 0% 10% / 0.9));
 	}
 
-	.tile.inert .art,
-	.tile.inert .meta {
-		opacity: 0.7;
+	/* Dim the content only, so the badge stays readable. */
+	.disabled .art,
+	.disabled .meta {
+		filter: grayscale(1);
+		opacity: 0.5;
+	}
+
+	.placeholder .art,
+	.placeholder .meta {
+		opacity: 0.35;
+	}
+
+	.placeholder {
+		animation: pulse 1.6s var(--ease-standard) infinite;
+	}
+
+	@keyframes pulse {
+		50% {
+			opacity: 0.6;
+		}
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		.placeholder {
+			animation: none;
+		}
 	}
 
 	@media (hover: hover) {
-		.tile:hover {
+		a.tile:hover {
 			transform: scale(1.04);
 			box-shadow: var(--shadow-lg);
 			border-color: var(--color-border-strong);
 		}
 	}
 
-	.tile:focus-visible {
+	a.tile:focus-visible {
 		transform: scale(1.07);
 		border-color: rgba(255, 255, 255, 0.5);
 		box-shadow:
@@ -110,7 +167,13 @@
 		z-index: 1;
 	}
 
-	.tile:active {
+	/* Keep a visible focus ring on disabled tiles, without the scale or glow. */
+	.tile.disabled:focus-visible {
+		border-color: rgba(255, 255, 255, 0.5);
+		box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+	}
+
+	a.tile:active {
 		transform: scale(0.98);
 	}
 

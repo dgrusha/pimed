@@ -1,4 +1,4 @@
-# PiMed HTTP API — v0 (base + authentication)
+# PiMed HTTP API — v0 (base, authentication, features)
 
 Shared contract between the Go backend (`backend/`) and the SvelteKit SPA (`frontend/`).
 All endpoints live under `/api`. Bodies are JSON, field names are **camelCase**.
@@ -75,6 +75,30 @@ replaced by the new one.
 |---|---|---|---|---|---|
 | GET | `/api/users` | admin | – | `200 {"users": [User, ...]}` ordered by id | `401`, `403` |
 | POST | `/api/users` | admin | `{"username","password","role"?}` (omitted `role` defaults to `"user"`; `"role": ""` or any value other than `"admin"`/`"user"` is `400`) | `201 {"user": User}` | `400`, `401`, `403`, `409` username taken, `503` busy |
+
+## Features (home-screen tabs)
+
+A fixed catalogue of features, always listed in this order: `files`, `videos`, `music`,
+`devices`, `console`.
+
+```json
+{ "key": "music", "available": false, "enabled": true }
+```
+
+- `available`: whether the feature is implemented in this build (not configurable; all
+  `false` for now).
+- `enabled`: admin toggle, `true` unless an admin turned the feature off.
+- The SPA shows a tile as usable only when `available && enabled`.
+
+| Method | Path | Auth | Request | Success | Errors |
+|---|---|---|---|---|---|
+| GET | `/api/features` | session | – | `200 {"features": [Feature, ...]}` in catalogue order | `401` |
+| PATCH | `/api/features/{key}` | admin | `{"enabled": bool}` (required) | `200 {"feature": Feature}` | `400`, `401`, `403`, `404` unknown key |
+
+`PATCH /api/features/{key}` checks, in order: Content-Type (`415`), session (`401`), admin
+(`403`, so non-admins cannot probe which keys exist), body (`400`/`408`/`413`), key (`404`
+`{"error":"unknown feature"}`). A missing, `null` or non-boolean `enabled` answers
+`400 {"error":"\"enabled\" must be true or false"}`.
 
 ## Misc
 

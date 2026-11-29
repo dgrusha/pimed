@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/session"
 	"pimed/internal/domain/user"
 )
@@ -75,6 +77,27 @@ func (f *fakeUsers) List(context.Context) ([]user.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.users), nil
+}
+
+type fakeFeatures struct {
+	mu sync.Mutex
+	m  map[feature.Key]bool
+}
+
+func (f *fakeFeatures) EnabledStates(context.Context) (map[feature.Key]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.m), nil
+}
+
+func (f *fakeFeatures) SetEnabled(_ context.Context, key feature.Key, enabled bool, _ time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.m == nil {
+		f.m = map[feature.Key]bool{}
+	}
+	f.m[key] = enabled
+	return nil
 }
 
 type fakeSessions struct {

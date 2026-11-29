@@ -9,10 +9,12 @@
 	 */
 	interface Props {
 		label: string;
+		/** Content is still loading (sets `aria-busy`). */
+		busy?: boolean;
 		children: Snippet;
 	}
 
-	let { label, children }: Props = $props();
+	let { label, busy = false, children }: Props = $props();
 
 	const headingId = $props.id();
 	let row: HTMLElement;
@@ -59,7 +61,7 @@
 <section class="section" aria-labelledby="row-{headingId}">
 	<h2 id="row-{headingId}" class="label">{label}</h2>
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-	<ul class="row" bind:this={row} onkeydown={handleKeydown}>
+	<ul class="row" bind:this={row} aria-busy={busy || undefined} onkeydown={handleKeydown}>
 		{@render children()}
 	</ul>
 </section>

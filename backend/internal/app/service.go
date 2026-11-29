@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/session"
 	"pimed/internal/domain/user"
 )
@@ -27,16 +28,19 @@ type Deps struct {
 	Sessions   session.Repository
 	Hasher     user.PasswordHasher
 	Tokens     session.TokenGenerator
+	Features   feature.Repository
 	Now        func() time.Time // defaults to time.Now
 	SessionTTL time.Duration
 }
 
-// Service implements the authentication and user management use cases.
+// Service implements the authentication, user and feature management use
+// cases.
 type Service struct {
 	users      user.Repository
 	sessions   session.Repository
 	hasher     user.PasswordHasher
 	tokens     session.TokenGenerator
+	features   feature.Repository
 	now        func() time.Time
 	sessionTTL time.Duration
 	dummyHash  string
@@ -45,7 +49,7 @@ type Service struct {
 // New builds a Service. It hashes a dummy password once, so it may take as
 // long as one password hash.
 func New(d Deps) (*Service, error) {
-	if d.Users == nil || d.Sessions == nil || d.Hasher == nil || d.Tokens == nil {
+	if d.Users == nil || d.Sessions == nil || d.Hasher == nil || d.Tokens == nil || d.Features == nil {
 		return nil, errors.New("app: missing dependency")
 	}
 	if d.SessionTTL <= 0 {
@@ -63,6 +67,7 @@ func New(d Deps) (*Service, error) {
 		sessions:   d.Sessions,
 		hasher:     d.Hasher,
 		tokens:     d.Tokens,
+		features:   d.Features,
 		now:        d.Now,
 		sessionTTL: d.SessionTTL,
 		dummyHash:  dummy,

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/user"
 )
 
@@ -15,6 +16,7 @@ type env struct {
 	users    *fakeUsers
 	sessions *fakeSessions
 	hasher   *fakeHasher
+	features *fakeFeatures
 	clock    *fakeClock
 }
 
@@ -24,11 +26,12 @@ func newEnv(t *testing.T) *env {
 		users:    &fakeUsers{},
 		sessions: newFakeSessions(),
 		hasher:   &fakeHasher{},
+		features: &fakeFeatures{},
 		clock:    &fakeClock{t: time.Date(2026, 11, 14, 19, 40, 0, 0, time.UTC)},
 	}
 	svc, err := New(Deps{
 		Users: e.users, Sessions: e.sessions, Hasher: e.hasher, Tokens: &seqTokens{},
-		Now: e.clock.Now, SessionTTL: time.Hour,
+		Features: e.features, Now: e.clock.Now, SessionTTL: time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -241,5 +244,36 @@ func TestCreateAndListUsers(t *testing.T) {
 	}
 	if _, err := e.svc.ListUsers(ctx, plain); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("non-admin ListUsers err = %v", err)
+	}
+}
+
+func TestFeatures(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	admin := e.setupAdmin(t).User
+	plain := user.User{ID: 99, Username: "bob", Role: user.RoleUser}
+
+	list, err := e.svc.ListFeatures(ctx, plain)
+	if err != nil || len(list) != 5 || list[0].Key != feature.Files || !list[0].Enabled || list[0].Available {
+		t.Fatalf("ListFeatures = %+v, %v", list, err)
+	}
+
+	if _, err := e.svc.SetFeatureEnabled(ctx, plain, feature.Music, false); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("non-admin err = %v", err)
+	}
+	if _, err := e.svc.SetFeatureEnabled(ctx, admin, "nope", false); !errors.Is(err, feature.ErrUnknown) {
+		t.Fatalf("unknown key err = %v", err)
+	}
+	if len(e.features.m) != 0 {
+		t.Fatalf("rejected calls stored state: %v", e.features.m)
+	}
+
+	f, err := e.svc.SetFeatureEnabled(ctx, admin, feature.Music, false)
+	if err != nil || f != (feature.Feature{Key: feature.Music, Enabled: false}) {
+		t.Fatalf("SetFeatureEnabled = %+v, %v", f, err)
+	}
+	list, err = e.svc.ListFeatures(ctx, plain)
+	if err != nil || list[2].Key != feature.Music || list[2].Enabled || !list[1].Enabled {
+		t.Fatalf("after toggle ListFeatures = %+v, %v", list, err)
 	}
 }

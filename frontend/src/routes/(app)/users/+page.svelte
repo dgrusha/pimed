@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
 	import * as api from '$lib/api';
 	import type { CreateUserInput, User } from '$lib/api';
+	import { handleAdminAuthError } from '$lib/adminErrors';
 	import { auth } from '$lib/stores/auth.svelte';
 	import { toasts } from '$lib/stores/toast.svelte';
 	import Button from '$lib/components/atoms/Button.svelte';
@@ -19,31 +19,22 @@
 	let loading = $state(true);
 	let loadError = $state<string | null>(null);
 	let highlightId = $state<number | null>(null);
+	let loadSeq = 0;
 
-	/**
-	 * Shared handling for auth failures on admin endpoints. Returns true if handled.
-	 * 401 is already handled centrally (the API client expires the session).
-	 */
-	function handleAuthError(err: unknown): boolean {
-		if (api.isApiError(err, 401)) return true;
-		if (api.isApiError(err, 403)) {
-			toasts.error('You need administrator rights for that.');
-			goto('/', { replaceState: true });
-			return true;
-		}
-		return false;
-	}
-
-	async function refresh() {
+	/** Reloads the list; `spinner: false` keeps the current table visible meanwhile. */
+	async function refresh({ spinner = true } = {}) {
+		const seq = ++loadSeq; // only the latest load may update state
+		if (spinner) loading = true;
 		loadError = null;
 		try {
-			users = await api.listUsers();
+			const list = await api.listUsers();
+			if (seq === loadSeq) users = list;
 		} catch (err) {
-			if (!handleAuthError(err)) {
+			if (seq === loadSeq && !handleAdminAuthError(err)) {
 				loadError = err instanceof Error ? err.message : 'Could not load users.';
 			}
 		} finally {
-			loading = false;
+			if (seq === loadSeq) loading = false;
 		}
 	}
 
@@ -56,15 +47,15 @@
 			setTimeout(() => {
 				if (highlightId === user.id) highlightId = null;
 			}, 2500);
-			await refresh();
+			await refresh({ spinner: false });
 			return true;
 		} catch (err) {
-			if (handleAuthError(err)) return false; // we are navigating away; keep the form as is
+			if (handleAdminAuthError(err)) return false; // we are navigating away; keep the form as is
 			throw err; // 400 / 409 etc. are shown inline by the form
 		}
 	}
 
-	onMount(refresh);
+	onMount(() => refresh());
 </script>
 
 <svelte:head>
@@ -95,7 +86,7 @@
 			{:else if loadError}
 				<div class="error">
 					<Alert kind="error">{loadError}</Alert>
-					<Button variant="secondary" size="sm" onclick={refresh}>
+					<Button variant="secondary" size="sm" onclick={() => refresh()}>
 						<Icon name="refresh" size={16} />
 						Retry
 					</Button>

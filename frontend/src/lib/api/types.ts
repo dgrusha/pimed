@@ -22,3 +22,13 @@ export interface CreateUserInput extends Credentials {
 export interface SetupStatus {
 	needsSetup: boolean;
 }
+
+export type FeatureKey = 'files' | 'videos' | 'music' | 'devices' | 'console';
+
+export interface Feature {
+	key: FeatureKey;
+	/** Implemented in this build. */
+	available: boolean;
+	/** Admin toggle. */
+	enabled: boolean;
+}
