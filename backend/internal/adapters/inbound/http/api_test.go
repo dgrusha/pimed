@@ -1,12 +1,14 @@
 package httpapi_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +16,7 @@ import (
 
 	httpapi "pimed/internal/adapters/inbound/http"
 	"pimed/internal/adapters/outbound/argon2id"
+	"pimed/internal/adapters/outbound/setupcode"
 	"pimed/internal/adapters/outbound/sqlite"
 	"pimed/internal/adapters/outbound/token"
 	"pimed/internal/app"
@@ -24,6 +27,7 @@ type client struct {
 	t       *testing.T
 	h       http.Handler
 	session string
+	addr    string // RemoteAddr; defaults to 192.0.2.1:1234
 }
 
 type response struct {
@@ -40,7 +44,7 @@ func (c *client) do(method, path, body string, hdr map[string]string) response {
 		r = strings.NewReader(body)
 	}
 	req := httptest.NewRequest(method, path, r)
-	req.RemoteAddr = "192.0.2.1:1234"
+	req.RemoteAddr = cmp.Or(c.addr, "192.0.2.1:1234")
 	if method != http.MethodGet && hdr == nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -84,21 +88,46 @@ func newHandler(t *testing.T) http.Handler {
 	return newHandlerWith(t, httpapi.Options{CookieSecure: true})
 }
 
-// newHandlerWith builds a handler backed by a fresh database; opts.SPA
-// defaults to a stub answering "spa".
+// testSetupCode is the setup code of handlers built by newHandlerWith.
+const testSetupCode = "ABCD-EFGH-JKMN"
+
+func setupJSON(username, password string) string {
+	return fmt.Sprintf(`{"setupCode":%q,"username":%q,"password":%q}`, testSetupCode, username, password)
+}
+
+// newHandlerWith builds a handler backed by a fresh database whose setup code
+// is testSetupCode; opts.SPA defaults to a stub answering "spa".
 func newHandlerWith(t *testing.T, opts httpapi.Options) http.Handler {
 	t.Helper()
-	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "api.db"))
+	h, _ := newHandlerWithCodeFile(t, opts)
+	return h
+}
+
+// newHandlerWithCodeFile is newHandlerWith that also returns the path of the
+// setup code file.
+func newHandlerWithCodeFile(t *testing.T, opts httpapi.Options) (http.Handler, string) {
+	t.Helper()
+	dir := t.TempDir()
+	db, err := sqlite.Open(context.Background(), filepath.Join(dir, "api.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	codeFile := filepath.Join(dir, "setup-code")
+	if err := os.WriteFile(codeFile, []byte(testSetupCode+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codes, err := setupcode.Load(codeFile, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc, err := app.New(app.Deps{
 		Users:      sqlite.NewUserRepository(db),
 		Sessions:   sqlite.NewSessionRepository(db),
 		Hasher:     argon2id.New(argon2id.Params{MemoryKiB: 64, Iterations: 1, Parallelism: 1, SaltLen: 16, KeyLen: 32}),
 		Tokens:     token.Generator{},
 		Features:   sqlite.NewFeatureRepository(db),
+		SetupCodes: codes,
 		SessionTTL: time.Hour,
 	})
 	if err != nil {
@@ -107,7 +136,7 @@ func newHandlerWith(t *testing.T, opts httpapi.Options) http.Handler {
 	if opts.SPA == nil {
 		opts.SPA = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, "spa") })
 	}
-	return httpapi.NewHandler(svc, opts)
+	return httpapi.NewHandler(svc, opts), codeFile
 }
 
 func userField(t *testing.T, res response, field string) any {
@@ -132,10 +161,11 @@ func TestFullFlow(t *testing.T) {
 	}
 
 	// Setup validation, then success.
-	admin.expect("POST", "/api/setup", `{"username":"x","password":"password1"}`, 400)
-	admin.expect("POST", "/api/setup", `{"username":"Admin","password":"password1","extra":1}`, 400)
-	res := admin.expect("POST", "/api/setup", `{"username":"Admin","password":"password1"}`, 201)
-	if userField(t, res, "username") != "admin" || userField(t, res, "role") != "admin" || userField(t, res, "id") != 1.0 {
+	admin.expect("POST", "/api/setup", setupJSON("x", "password1"), 400)
+	admin.expect("POST", "/api/setup", `{"setupCode":"ABCD-EFGH-JKMN","username":"Admin","password":"password1","extra":1}`, 400)
+	res := admin.expect("POST", "/api/setup", setupJSON("Admin", "password1"), 201)
+	if userField(t, res, "username") != "admin" || userField(t, res, "role") != "admin" || userField(t, res, "id") != 1.0 ||
+		userField(t, res, "disabled") != false {
 		t.Fatalf("setup body %s", res.raw)
 	}
 	if _, err := time.Parse(time.RFC3339, userField(t, res, "createdAt").(string)); err != nil {
@@ -256,7 +286,7 @@ func TestFeatures(t *testing.T) {
 	}
 
 	admin := &client{t: t, h: h}
-	admin.expect("POST", "/api/setup", `{"username":"admin","password":"password1"}`, 201)
+	admin.expect("POST", "/api/setup", setupJSON("admin", "password1"), 201)
 	admin.expect("POST", "/api/users", `{"username":"bob","password":"password2"}`, 201)
 	bob := &client{t: t, h: h}
 	bob.expect("POST", "/api/auth/login", `{"username":"bob","password":"password2"}`, 200)
@@ -337,6 +367,14 @@ func TestRouting(t *testing.T) {
 	} {
 		if res := c.do("PATCH", path, "", nil); res.header.Get("Allow") != allow {
 			t.Fatalf("PATCH %s: Allow = %q, want %q", path, res.header.Get("Allow"), allow)
+		}
+	}
+	for path, allow := range map[string]string{
+		"/api/users/1": "PATCH, DELETE", "/api/users/1/password": "PUT", "/api/users/1/sessions": "DELETE",
+		"/api/auth/password": "PUT", "/api/auth/sessions": "DELETE",
+	} {
+		if res := c.do("POST", path, "", nil); res.status != 405 || res.header.Get("Allow") != allow {
+			t.Fatalf("POST %s: %d, Allow = %q, want %q", path, res.status, res.header.Get("Allow"), allow)
 		}
 	}
 	// 405 takes precedence over the Content-Type check.

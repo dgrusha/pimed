@@ -17,8 +17,11 @@ type env struct {
 	sessions *fakeSessions
 	hasher   *fakeHasher
 	features *fakeFeatures
+	codes    *fakeSetupCodes
 	clock    *fakeClock
 }
+
+const testCode = "TEST-CODE"
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
@@ -27,11 +30,12 @@ func newEnv(t *testing.T) *env {
 		sessions: newFakeSessions(),
 		hasher:   &fakeHasher{},
 		features: &fakeFeatures{},
+		codes:    &fakeSetupCodes{code: testCode},
 		clock:    &fakeClock{t: time.Date(2026, 11, 14, 19, 40, 0, 0, time.UTC)},
 	}
 	svc, err := New(Deps{
 		Users: e.users, Sessions: e.sessions, Hasher: e.hasher, Tokens: &seqTokens{},
-		Features: e.features, Now: e.clock.Now, SessionTTL: time.Hour,
+		Features: e.features, SetupCodes: e.codes, Now: e.clock.Now, SessionTTL: time.Hour,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -42,7 +46,7 @@ func newEnv(t *testing.T) *env {
 
 func (e *env) setupAdmin(t *testing.T) AuthResult {
 	t.Helper()
-	res, err := e.svc.Setup(context.Background(), "Admin", "password1")
+	res, err := e.svc.Setup(context.Background(), testCode, "Admin", "password1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,22 +67,32 @@ func TestSetup(t *testing.T) {
 		t.Fatalf("NeedsSetup = %v, %v", needs, err)
 	}
 
+	isBadCode := func(err error) bool { return errors.Is(err, ErrInvalidSetupCode) }
 	tests := []struct {
-		name, username, password string
-		check                    func(error) bool
+		name, code, username, password string
+		check                          func(error) bool
 	}{
-		{"bad username", "a", "password1", isValidation},
-		{"bad password", "admin", "short", isValidation},
+		{"missing code", "", "admin", "password1", isBadCode},
+		{"wrong code", "NOPE", "admin", "password1", isBadCode},
+		{"code checked before validation", "NOPE", "a", "short", isBadCode},
+		{"bad username", testCode, "a", "password1", isValidation},
+		{"bad password", testCode, "admin", "short", isValidation},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := e.svc.Setup(ctx, tt.username, tt.password); !tt.check(err) {
+			if _, err := e.svc.Setup(ctx, tt.code, tt.username, tt.password); !tt.check(err) {
 				t.Fatalf("unexpected err %v", err)
 			}
 		})
 	}
+	if e.codes.cleared || len(e.users.users) != 0 {
+		t.Fatal("failed setups consumed the code or created users")
+	}
 
 	res := e.setupAdmin(t)
+	if !e.codes.cleared {
+		t.Fatal("setup code not cleared after setup")
+	}
 	if res.User.Username != "admin" || res.User.Role != user.RoleAdmin || res.Token == "" {
 		t.Fatalf("unexpected result %+v", res)
 	}
@@ -88,11 +102,11 @@ func TestSetup(t *testing.T) {
 	if needs, _ := e.svc.NeedsSetup(ctx); needs {
 		t.Fatal("NeedsSetup still true")
 	}
-	if _, err := e.svc.Setup(ctx, "other", "password1"); !errors.Is(err, user.ErrSetupCompleted) {
+	if _, err := e.svc.Setup(ctx, testCode, "other", "password1"); !errors.Is(err, user.ErrSetupCompleted) {
 		t.Fatalf("second setup err = %v", err)
 	}
-	// A closed setup reports ErrSetupCompleted even for invalid input.
-	if _, err := e.svc.Setup(ctx, "x", "short"); !errors.Is(err, user.ErrSetupCompleted) {
+	// A closed setup reports ErrSetupCompleted even for a wrong code and invalid input.
+	if _, err := e.svc.Setup(ctx, "", "x", "short"); !errors.Is(err, user.ErrSetupCompleted) {
 		t.Fatalf("invalid input after setup err = %v", err)
 	}
 }
@@ -104,7 +118,7 @@ func TestSetupConcurrent(t *testing.T) {
 	ok := 0
 	for range 20 {
 		wg.Go(func() {
-			if _, err := e.svc.Setup(context.Background(), "admin", "password1"); err == nil {
+			if _, err := e.svc.Setup(context.Background(), testCode, "admin", "password1"); err == nil {
 				mu.Lock()
 				ok++
 				mu.Unlock()

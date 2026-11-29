@@ -3,6 +3,7 @@ package config
 import (
 	"log/slog"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func TestLoad(t *testing.T) {
 	}{
 		{"defaults", nil, false, func(c Config) bool {
 			return c.Addr == "127.0.0.1:8080" && c.DataDir == "/data" && c.DBPath == "/var/lib/pimed/pimed.db" &&
-				c.CookieSecure && c.SessionTTL == 720*time.Hour && c.LogLevel == slog.LevelInfo &&
+				c.SetupCodeFile == "/var/lib/pimed/setup-code" && c.CookieSecure && c.SessionTTL == 720*time.Hour && c.LogLevel == slog.LevelInfo &&
 				slices.Equal(c.TrustedProxies, defaultProxies)
 		}},
 		{"overrides", map[string]string{
@@ -33,6 +34,12 @@ func TestLoad(t *testing.T) {
 					netip.MustParsePrefix("10.0.0.1/32"),
 					netip.MustParsePrefix("fd00::/64"),
 				})
+		}},
+		{"setup code file follows db dir", map[string]string{"PIMED_DB_PATH": "/srv/pimed/p.db"}, false, func(c Config) bool {
+			return c.SetupCodeFile == filepath.Join("/srv/pimed", "setup-code")
+		}},
+		{"setup code file override", map[string]string{"PIMED_SETUP_CODE_FILE": "/run/pimed/code"}, false, func(c Config) bool {
+			return c.SetupCodeFile == "/run/pimed/code"
 		}},
 		{"trust no proxy", map[string]string{"PIMED_TRUSTED_PROXIES": ""}, false, func(c Config) bool {
 			return len(c.TrustedProxies) == 0

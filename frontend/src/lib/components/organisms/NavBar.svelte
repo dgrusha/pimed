@@ -32,7 +32,7 @@
 		</a>
 
 		<div class="right">
-			<div class="who">
+			<a class="who" href="/account" aria-label="Account: {user.username}" title="Account">
 				<Avatar name={user.username} size={34} />
 				<div class="identity">
 					<span class="name">{user.username}</span>
@@ -40,7 +40,7 @@
 						{user.role === 'admin' ? 'Admin' : 'User'}
 					</Badge>
 				</div>
-			</div>
+			</a>
 
 			<Button variant="secondary" size="sm" loading={loggingOut} onclick={handleLogout}>
 				<Icon name="logout" size={16} />
@@ -114,6 +114,15 @@
 		align-items: center;
 		gap: var(--space-2);
 		min-width: 0;
+		padding: var(--space-1);
+		border-radius: var(--radius-md);
+		color: var(--color-text);
+		text-decoration: none;
+		transition: background-color var(--duration-fast) var(--ease-standard);
+	}
+
+	.who:hover {
+		background: var(--color-surface);
 	}
 
 	.identity {

@@ -146,6 +146,21 @@ func (a *Attempt) finish(update func(*limitEntry, string)) {
 	})
 }
 
+// AddFailure records a failure for key outside of an attempt, e.g. a wrong
+// password entered somewhere other than the login form.
+func (l *LoginLimiter) AddFailure(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	e := l.live(key, now)
+	if e == nil {
+		l.makeRoom(now)
+		e = &limitEntry{start: now}
+		l.entries[key] = e
+	}
+	e.failures++
+}
+
 // Len returns the number of tracked keys.
 func (l *LoginLimiter) Len() int {
 	l.mu.Lock()

@@ -9,11 +9,12 @@ SvelteKit SPA. Pure Go (SQLite via `modernc.org/sqlite`), no CGO, single static 
 cmd/pimed/                     composition root (config, wiring, graceful shutdown)
 internal/domain/user/          User entity, Role, validation, errors, Repository/PasswordHasher ports
 internal/domain/session/       Session entity, Repository/TokenGenerator ports, token hashing
-internal/app/                  use cases: setup, login/logout, current user, create/list users
+internal/app/                  use cases: setup, login/logout, current user, password change, user administration
 internal/adapters/inbound/http/       net/http router, handlers, DTOs, middleware, login rate limiter (package httpapi)
 internal/adapters/outbound/sqlite/    repositories + embedded SQL migrations
 internal/adapters/outbound/argon2id/  argon2id password hasher
 internal/adapters/outbound/token/     crypto/rand session tokens
+internal/adapters/outbound/setupcode/ file-backed one-time first-run setup code
 internal/platform/             config (env), logging, http server, SPA handler
 web/                           go:embed of the frontend build output (web/dist/, gitignored)
 ```
@@ -36,7 +37,7 @@ go run ./cmd/pimed
 ```
 
 Then open <http://127.0.0.1:8080>. On first run the SPA (or `POST /api/setup`) creates the
-admin account. If the frontend has not been built into `web/dist/`, non-API paths show a
+admin account; it needs the setup code logged at startup (also in `./tmp/setup-code`). If the frontend has not been built into `web/dist/`, non-API paths show a
 placeholder page; rebuild the server after building the frontend, since files are embedded.
 
 `PIMED_COOKIE_SECURE=false` is required for plain HTTP, otherwise browsers drop the cookie.
@@ -48,6 +49,7 @@ placeholder page; rebuild the server after building the frontend, since files ar
 | `PIMED_ADDR` | `127.0.0.1:8080` | Listen address; loopback by default so only Caddy on the same host can reach it. Docker sets `:8080` (Caddy as a compose sibling) |
 | `PIMED_DATA_DIR` | `/data` | Files/media root (created if missing) |
 | `PIMED_DB_PATH` | `/var/lib/pimed/pimed.db` | SQLite file (parent dir created if missing) |
+| `PIMED_SETUP_CODE_FILE` | `<dir of PIMED_DB_PATH>/setup-code` | One-time first-run setup code; deleted after setup. With the systemd unit, a path outside `/var/lib/pimed` needs `ReadWritePaths=` |
 | `PIMED_COOKIE_SECURE` | `true` | `false` for plain-HTTP local development |
 | `PIMED_SESSION_TTL` | `720h` | Session lifetime (Go duration, at least `1m`) |
 | `PIMED_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
@@ -92,3 +94,12 @@ PowerShell: `$env:GOOS="linux"; $env:GOARCH="arm64"; $env:CGO_ENABLED="0"; go bu
 - Slow bodies: JSON endpoints set a 10 s read deadline for the request body (`408`). The
   server has no global read timeout so future upload/streaming routes are not affected.
 - CSRF: non-GET API requests must be `application/json` (else `415`) plus `SameSite=Strict`.
+- First-run setup needs a one-time code (60 bits, file mode `0600`, compared in constant time);
+  wrong codes count against the client IP's login rate limit. The code is logged regardless of
+  `PIMED_LOG_LEVEL`.
+- Access control: disabled accounts fail login like wrong credentials. Sessions carry the
+  user's session epoch, which disabling, password changes/resets and "sign out everywhere"
+  bump atomically, so even a login racing the revocation yields a dead session; your own
+  password change or "sign out other devices" also rotates your current session. The last
+  active admin cannot be disabled or deleted (checked in the same SQL statement). A request
+  already authenticated when its user is revoked may still complete.

@@ -7,11 +7,13 @@
 	import AuthForm from '$lib/components/organisms/AuthForm.svelte';
 
 	let error = $state<string | null>(null);
+	let setupCodeError = $state<string | null>(null);
 
-	async function handleSetup(credentials: Credentials) {
+	async function handleSetup(credentials: Credentials, setupCode: string) {
 		error = null;
+		setupCodeError = null;
 		try {
-			const user = await api.setup(credentials);
+			const user = await api.setup({ ...credentials, setupCode });
 			toasts.success(`Welcome, ${user.username}!`);
 			auth.signedIn(user); // route guard takes us to /
 		} catch (err) {
@@ -20,7 +22,13 @@
 				auth.setupClosed('Setup has already been completed. Please sign in.');
 				return;
 			}
-			error = err instanceof Error ? err.message : 'Setup failed. Please try again.';
+			if (api.isApiError(err, 403)) {
+				setupCodeError = 'That setup code is not correct.';
+			} else if (api.isApiError(err, 429)) {
+				error = 'Too many attempts. Please wait a few minutes and try again.';
+			} else {
+				error = err instanceof Error ? err.message : 'Setup failed. Please try again.';
+			}
 		}
 	}
 </script>
@@ -33,5 +41,11 @@
 	title="Welcome to PiMed"
 	subtitle="Create the first account. It becomes the administrator of this PiMed."
 >
-	<AuthForm mode="setup" submitLabel="Create admin account" {error} onsubmit={handleSetup} />
+	<AuthForm
+		mode="setup"
+		submitLabel="Create admin account"
+		{error}
+		{setupCodeError}
+		onsubmit={handleSetup}
+	/>
 </AuthLayout>

@@ -31,6 +31,8 @@ DATA_DIR="/data"
 WITH_CADDY=1
 ARCHIVE=""
 TMP=""
+SETUP_CODE=""
+SETUP_CODE_FILE=""
 
 info() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
@@ -120,7 +122,7 @@ install_pimed() {
 
 	if [ -f "$ENV_FILE" ]; then
 		info "Keeping existing settings in $ENV_FILE"
-		DATA_DIR="$(sed -n 's/^PIMED_DATA_DIR=//p' "$ENV_FILE" | tail -n1)"
+		DATA_DIR="$(env_value PIMED_DATA_DIR)"
 		DATA_DIR="${DATA_DIR:-/data}"
 	else
 		info "Writing settings to $ENV_FILE"
@@ -158,12 +160,26 @@ install_pimed() {
 	fi
 }
 
+# env_value KEY prints KEY's value from $ENV_FILE (the last assignment wins),
+# without surrounding whitespace or quotes.
+env_value() {
+	sed -n "s/^$1=//p" "$ENV_FILE" | tail -n1 |
+		sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
+
+# backend_addr prints the host:port the backend listens on, for local requests.
+backend_addr() {
+	local addr
+	addr="$(env_value PIMED_ADDR)"
+	addr="${addr:-127.0.0.1:8080}"
+	case "$addr" in :*) addr="127.0.0.1$addr" ;; esac
+	printf '%s' "$addr"
+}
+
 wait_healthy() {
 	have curl || return 0
 	local addr
-	addr="$(sed -n 's/^PIMED_ADDR=//p' "$ENV_FILE" | tail -n1)"
-	addr="${addr:-127.0.0.1:8080}"
-	case "$addr" in :*) addr="127.0.0.1$addr" ;; esac
+	addr="$(backend_addr)"
 	for _ in $(seq 1 15); do
 		if curl -fsS "http://$addr/api/health" >/dev/null 2>&1; then
 			info "Backend is healthy on $addr"
@@ -172,6 +188,37 @@ wait_healthy() {
 		sleep 1
 	done
 	warn "backend did not answer on $addr yet — check: journalctl -u pimed -n 50"
+}
+
+# While no account exists, PiMed keeps a one-time setup code in a file next to
+# its database (systemd's StateDirectory by default). Read it so the summary can
+# show it — only while setup is open, and carefully: we are root reading from a
+# directory the pimed user controls.
+read_setup_code() {
+	local file db code
+	if have curl; then
+		case "$(curl -fsS "http://$(backend_addr)/api/setup/status" 2>/dev/null || true)" in
+			*'"needsSetup":true'*) ;;
+			*) return 0 ;; # already set up (or the backend is not answering)
+		esac
+	fi
+	file="$(env_value PIMED_SETUP_CODE_FILE)"
+	if [ -z "$file" ]; then
+		db="$(env_value PIMED_DB_PATH)"
+		file="$(dirname "${db:-/var/lib/pimed/pimed.db}")/setup-code"
+	fi
+	# The server writes the file before it starts listening; retry briefly anyway.
+	for _ in 1 2 3; do
+		if [ -f "$file" ] && [ ! -L "$file" ]; then
+			code="$(head -c 32 "$file" | tr -d '[:space:]')"
+			if [[ "$code" =~ ^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$ ]]; then
+				SETUP_CODE="$code"
+				SETUP_CODE_FILE="$file"
+			fi
+			return 0
+		fi
+		sleep 1
+	done
 }
 
 tailscale_info() {
@@ -265,6 +312,7 @@ main() {
 	download
 	install_pimed
 	wait_healthy
+	read_setup_code
 	CADDY_DONE=0
 	[ "$WITH_CADDY" -eq 1 ] && setup_caddy
 
@@ -275,6 +323,13 @@ main() {
 		echo "    (MagicDNS and HTTPS certificates must be enabled in the Tailscale admin console.)"
 	else
 		echo "    The backend listens on 127.0.0.1:8080 — put an HTTPS proxy in front (see README)."
+	fi
+	if [ -n "$SETUP_CODE" ]; then
+		echo
+		printf '    \033[1;33mSetup code: %s\033[0m\n' "$SETUP_CODE"
+		echo "    Enter it on the setup page to create the admin account. It is valid until then"
+		echo "    and stored in $SETUP_CODE_FILE (also: sudo journalctl -u pimed | grep -i 'setup code')."
+		echo
 	fi
 	echo "    Settings: $ENV_FILE   Logs: journalctl -u pimed -f   Upgrade: re-run this installer."
 }

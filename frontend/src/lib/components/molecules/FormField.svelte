@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { HTMLInputAttributes } from 'svelte/elements';
 	import Input from '../atoms/Input.svelte';
 
@@ -7,7 +8,8 @@
 		value?: string;
 		/** Validation message; when set the input is marked invalid and described by it. */
 		error?: string | null;
-		hint?: string;
+		/** Help text below the input; a snippet allows markup such as `<code>`. */
+		hint?: string | Snippet;
 	}
 
 	let { label, value = $bindable(''), error = null, hint, id, ...rest }: Props = $props();
@@ -28,7 +30,9 @@
 		{#if error}
 			<p id={errorId} class="error" role="alert">{error}</p>
 		{:else if hint}
-			<p id={hintId} class="hint">{hint}</p>
+			<p id={hintId} class="hint">
+				{#if typeof hint === 'string'}{hint}{:else}{@render hint()}{/if}
+			</p>
 		{/if}
 	</div>
 </div>
@@ -63,5 +67,11 @@
 
 	.hint {
 		color: var(--color-text-tertiary);
+	}
+
+	.hint :global(code) {
+		font-family: var(--font-mono);
+		color: var(--color-text-secondary);
+		word-break: break-word;
 	}
 </style>

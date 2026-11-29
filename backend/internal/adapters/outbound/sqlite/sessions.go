@@ -20,9 +20,13 @@ var _ session.Repository = (*SessionRepository)(nil)
 
 // Create implements session.Repository.
 func (r *SessionRepository) Create(ctx context.Context, s session.Session) error {
-	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
-		s.TokenHash, s.UserID, unix(s.CreatedAt), unix(s.ExpiresAt)); err != nil {
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO sessions (token_hash, user_id, epoch, created_at, expires_at) VALUES (?, ?, ?, ?, ?)`,
+		s.TokenHash, s.UserID, s.Epoch, unix(s.CreatedAt), unix(s.ExpiresAt))
+	if isForeignKeyViolation(err) {
+		return session.ErrUnknownUser
+	}
+	if err != nil {
 		return fmt.Errorf("sqlite: insert session: %w", err)
 	}
 	return nil
@@ -35,8 +39,8 @@ func (r *SessionRepository) Get(ctx context.Context, tokenHash string) (session.
 		created, expires int64
 	)
 	err := r.db.QueryRowContext(ctx,
-		`SELECT token_hash, user_id, created_at, expires_at FROM sessions WHERE token_hash = ?`, tokenHash).
-		Scan(&s.TokenHash, &s.UserID, &created, &expires)
+		`SELECT token_hash, user_id, epoch, created_at, expires_at FROM sessions WHERE token_hash = ?`, tokenHash).
+		Scan(&s.TokenHash, &s.UserID, &s.Epoch, &created, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return session.Session{}, session.ErrNotFound
 	}
@@ -51,6 +55,14 @@ func (r *SessionRepository) Get(ctx context.Context, tokenHash string) (session.
 func (r *SessionRepository) Delete(ctx context.Context, tokenHash string) error {
 	if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash = ?`, tokenHash); err != nil {
 		return fmt.Errorf("sqlite: delete session: %w", err)
+	}
+	return nil
+}
+
+// DeleteStale implements session.Repository.
+func (r *SessionRepository) DeleteStale(ctx context.Context, userID, epoch int64) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND epoch < ?`, userID, epoch); err != nil {
+		return fmt.Errorf("sqlite: delete stale sessions: %w", err)
 	}
 	return nil
 }

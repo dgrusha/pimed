@@ -152,3 +152,15 @@ func TestLoginLimiterBoundedMemory(t *testing.T) {
 		t.Fatal("newest entry was evicted")
 	}
 }
+
+func TestLoginLimiterAddFailure(t *testing.T) {
+	l := NewLoginLimiter(2, time.Minute, 100, nil)
+	l.AddFailure("u:bob")
+	if _, _, ok := l.Acquire("u:bob"); !ok {
+		t.Fatal("blocked after one failure")
+	}
+	l.AddFailure("u:bob") // counted although an attempt is in flight
+	if _, _, ok := l.Acquire("u:bob"); ok {
+		t.Fatal("not blocked after two failures")
+	}
+}

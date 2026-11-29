@@ -33,7 +33,7 @@ func login(h http.Handler, remoteAddr, xff, username, password string) *httptest
 func setupAdmin(t *testing.T, h http.Handler) {
 	t.Helper()
 	c := &client{t: t, h: h}
-	c.expect("POST", "/api/setup", `{"username":"admin","password":"password1"}`, 201)
+	c.expect("POST", "/api/setup", setupJSON("admin", "password1"), 201)
 }
 
 func TestLoginBurstIsLimited(t *testing.T) {

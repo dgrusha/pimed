@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"pimed/internal/domain/user"
 )
@@ -17,20 +18,21 @@ func NewUserRepository(db *sql.DB) *UserRepository { return &UserRepository{db: 
 
 var _ user.Repository = (*UserRepository)(nil)
 
-const userColumns = `id, username, password_hash, role, created_at`
+const userColumns = `id, username, password_hash, role, created_at, disabled_at, session_epoch`
 
 type rowScanner interface{ Scan(dest ...any) error }
 
 func scanUser(s rowScanner) (user.User, error) {
 	var (
-		u       user.User
-		role    string
-		created int64
+		u        user.User
+		role     string
+		created  int64
+		disabled sql.NullInt64
 	)
-	if err := s.Scan(&u.ID, &u.Username, &u.PasswordHash, &role, &created); err != nil {
+	if err := s.Scan(&u.ID, &u.Username, &u.PasswordHash, &role, &created, &disabled, &u.SessionEpoch); err != nil {
 		return user.User{}, err
 	}
-	u.Role, u.CreatedAt = user.Role(role), fromUnix(created)
+	u.Role, u.CreatedAt, u.Disabled = user.Role(role), fromUnix(created), disabled.Valid
 	return u, nil
 }
 
@@ -118,4 +120,87 @@ func (r *UserRepository) List(ctx context.Context) ([]user.User, error) {
 		return nil, fmt.Errorf("sqlite: list users: %w", err)
 	}
 	return users, nil
+}
+
+// lastActiveAdmin is a condition on the users row being updated or deleted:
+// it is the only admin that is not disabled.
+const lastActiveAdmin = `role = 'admin' AND disabled_at IS NULL AND NOT EXISTS (
+	SELECT 1 FROM users AS other
+	WHERE other.role = 'admin' AND other.disabled_at IS NULL AND other.id <> users.id)`
+
+// SetDisabled implements user.Repository. The last-admin check, the update
+// and the epoch bump are one statement, so concurrent calls cannot disable
+// every admin.
+func (r *UserRepository) SetDisabled(ctx context.Context, id int64, disabled bool, at time.Time) (user.User, error) {
+	u, err := scanUser(r.db.QueryRowContext(ctx,
+		`UPDATE users SET
+			disabled_at   = CASE WHEN ? THEN COALESCE(disabled_at, ?) END,
+			session_epoch = session_epoch + CASE WHEN ? THEN 1 ELSE 0 END
+		 WHERE id = ? AND NOT (? AND `+lastActiveAdmin+`)
+		 RETURNING `+userColumns,
+		disabled, unix(at), disabled, id, disabled))
+	if errors.Is(err, sql.ErrNoRows) {
+		return user.User{}, r.notFoundOrLastAdmin(ctx, id)
+	}
+	if err != nil {
+		return user.User{}, fmt.Errorf("sqlite: set user disabled: %w", err)
+	}
+	return u, nil
+}
+
+// UpdatePasswordHash implements user.Repository.
+func (r *UserRepository) UpdatePasswordHash(ctx context.Context, id int64, hash string) (int64, error) {
+	return r.bumpEpoch(ctx, `password_hash = ?, `, hash, id)
+}
+
+// BumpSessionEpoch implements user.Repository.
+func (r *UserRepository) BumpSessionEpoch(ctx context.Context, id int64) (int64, error) {
+	return r.bumpEpoch(ctx, ``, id)
+}
+
+// bumpEpoch increments the user's session epoch, applying the extra SET
+// assignments (ending in ", ") in the same statement, and returns the new
+// epoch. args are the assignments' values followed by the id.
+func (r *UserRepository) bumpEpoch(ctx context.Context, set string, args ...any) (int64, error) {
+	var epoch int64
+	err := r.db.QueryRowContext(ctx,
+		`UPDATE users SET `+set+`session_epoch = session_epoch + 1 WHERE id = ? RETURNING session_epoch`,
+		args...).Scan(&epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, user.ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: bump session epoch: %w", err)
+	}
+	return epoch, nil
+}
+
+// Delete implements user.Repository. The user's sessions are removed by the
+// ON DELETE CASCADE foreign key; the last-admin check is part of the
+// statement.
+func (r *UserRepository) Delete(ctx context.Context, id int64) error {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = ? AND NOT (`+lastActiveAdmin+`)`, id)
+	if err != nil {
+		return fmt.Errorf("sqlite: delete user: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("sqlite: delete user: %w", err)
+	}
+	if n == 0 {
+		return r.notFoundOrLastAdmin(ctx, id)
+	}
+	return nil
+}
+
+// notFoundOrLastAdmin explains why a guarded statement affected no row.
+func (r *UserRepository) notFoundOrLastAdmin(ctx context.Context, id int64) error {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ?)`, id).Scan(&exists); err != nil {
+		return fmt.Errorf("sqlite: get user: %w", err)
+	}
+	if exists {
+		return user.ErrLastAdmin
+	}
+	return user.ErrNotFound
 }

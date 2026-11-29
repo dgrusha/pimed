@@ -19,12 +19,18 @@ import (
 // Service is the subset of the application layer used by the handlers.
 type Service interface {
 	NeedsSetup(ctx context.Context) (bool, error)
-	Setup(ctx context.Context, username, password string) (app.AuthResult, error)
+	Setup(ctx context.Context, setupCode, username, password string) (app.AuthResult, error)
 	Login(ctx context.Context, username, password string) (app.AuthResult, error)
 	Logout(ctx context.Context, token string) error
 	CurrentUser(ctx context.Context, token string) (user.User, error)
+	ChangePassword(ctx context.Context, actor user.User, currentPassword, newPassword string) (app.AuthResult, error)
+	RevokeOtherSessions(ctx context.Context, actor user.User) (app.AuthResult, error)
 	CreateUser(ctx context.Context, actor user.User, in app.CreateUserInput) (user.User, error)
 	ListUsers(ctx context.Context, actor user.User) ([]user.User, error)
+	SetUserDisabled(ctx context.Context, actor user.User, id int64, disabled bool) (user.User, error)
+	DeleteUser(ctx context.Context, actor user.User, id int64) error
+	ResetPassword(ctx context.Context, actor user.User, id int64, password string) error
+	RevokeUserSessions(ctx context.Context, actor user.User, id int64) error
 	ListFeatures(ctx context.Context, actor user.User) ([]feature.Feature, error)
 	SetFeatureEnabled(ctx context.Context, actor user.User, key feature.Key, enabled bool) (feature.Feature, error)
 }
@@ -77,8 +83,14 @@ func NewHandler(svc Service, opts Options) http.Handler {
 	mux.Handle("POST /api/auth/login", withJSONReadDeadline(http.HandlerFunc(a.login)))
 	mux.Handle("POST /api/auth/logout", withJSONReadDeadline(http.HandlerFunc(a.logout)))
 	mux.Handle("GET /api/auth/me", a.authenticated(http.HandlerFunc(a.me)))
+	mux.Handle("PUT /api/auth/password", withJSONReadDeadline(a.authenticated(http.HandlerFunc(a.changePassword))))
+	mux.Handle("DELETE /api/auth/sessions", withJSONReadDeadline(a.authenticated(http.HandlerFunc(a.revokeOtherSessions))))
 	mux.Handle("GET /api/users", a.authenticated(requireAdmin(http.HandlerFunc(a.listUsers))))
 	mux.Handle("POST /api/users", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.createUser)))))
+	mux.Handle("PATCH /api/users/{id}", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.updateUser)))))
+	mux.Handle("DELETE /api/users/{id}", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.deleteUser)))))
+	mux.Handle("PUT /api/users/{id}/password", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.resetPassword)))))
+	mux.Handle("DELETE /api/users/{id}/sessions", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.revokeUserSessions)))))
 	mux.Handle("GET /api/features", a.authenticated(http.HandlerFunc(a.listFeatures)))
 	mux.Handle("PATCH /api/features/{key}", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.setFeature)))))
 
