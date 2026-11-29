@@ -8,6 +8,7 @@ var (
 	ErrUsernameTaken      = errors.New("username already taken")
 	ErrSetupCompleted     = errors.New("setup already completed")
 	ErrInvalidCredentials = errors.New("invalid username or password")
+	ErrLastAdmin          = errors.New("at least one active admin must remain")
 	// ErrHasherBusy is returned by a PasswordHasher that is overloaded; the
 	// caller should retry later.
 	ErrHasherBusy = errors.New("password hasher busy")

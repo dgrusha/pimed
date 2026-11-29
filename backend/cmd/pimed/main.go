@@ -15,6 +15,7 @@ import (
 
 	httpapi "pimed/internal/adapters/inbound/http"
 	"pimed/internal/adapters/outbound/argon2id"
+	"pimed/internal/adapters/outbound/setupcode"
 	"pimed/internal/adapters/outbound/sqlite"
 	"pimed/internal/adapters/outbound/token"
 	"pimed/internal/app"
@@ -65,12 +66,19 @@ func run() error {
 	}
 	defer db.Close()
 
+	users := sqlite.NewUserRepository(db)
+	codes, err := openSetupCodes(ctx, users, cfg.SetupCodeFile, log)
+	if err != nil {
+		return err
+	}
+
 	svc, err := app.New(app.Deps{
-		Users:      sqlite.NewUserRepository(db),
+		Users:      users,
 		Sessions:   sqlite.NewSessionRepository(db),
 		Hasher:     argon2id.New(argon2id.DefaultParams()),
 		Tokens:     token.Generator{},
 		Features:   sqlite.NewFeatureRepository(db),
+		SetupCodes: codes,
 		SessionTTL: cfg.SessionTTL,
 	})
 	if err != nil {
@@ -98,7 +106,31 @@ func run() error {
 		"addr", cfg.Addr, "dataDir", cfg.DataDir, "dbPath", cfg.DBPath,
 		"cookieSecure", cfg.CookieSecure, "sessionTTL", cfg.SessionTTL,
 		"trustedProxies", cfg.TrustedProxies)
+	if code := codes.Code(); code != "" {
+		// Shown even with PIMED_LOG_LEVEL=error: the admin cannot be created without it.
+		logging.New(os.Stderr, min(cfg.LogLevel, slog.LevelWarn)).
+			Warn("setup code required to create the first admin", "code", code, "file", cfg.SetupCodeFile)
+	}
 	return server.Run(ctx, server.New(cfg.Addr, handler, log), log)
+}
+
+// openSetupCodes returns the first-run setup code store: while no user exists
+// it loads (or creates) the code file, otherwise setup is closed and any
+// leftover file is removed.
+func openSetupCodes(ctx context.Context, users *sqlite.UserRepository, path string, log *slog.Logger) (*setupcode.Store, error) {
+	n, err := users.Count(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		codes := setupcode.Closed(path, log)
+		codes.Clear()
+		return codes, nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return nil, fmt.Errorf("create setup code dir: %w", err)
+	}
+	return setupcode.Load(path, log)
 }
 
 // cleanupSessions prunes expired sessions periodically until ctx is done.

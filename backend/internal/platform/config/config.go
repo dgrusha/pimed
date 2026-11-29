@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For header is
 	// believed. Empty means the TCP peer is always the client.
 	TrustedProxies []netip.Prefix
+	// SetupCodeFile holds the one-time first-run setup code.
+	SetupCodeFile string
 }
 
 // Load reads configuration via lookup (normally os.LookupEnv), applying
@@ -42,6 +45,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		DataDir: get("PIMED_DATA_DIR", "/data"),
 		DBPath:  get("PIMED_DB_PATH", "/var/lib/pimed/pimed.db"),
 	}
+	cfg.SetupCodeFile = get("PIMED_SETUP_CODE_FILE", filepath.Join(filepath.Dir(cfg.DBPath), "setup-code"))
 	var errs []error
 
 	secure, err := strconv.ParseBool(get("PIMED_COOKIE_SECURE", "true"))

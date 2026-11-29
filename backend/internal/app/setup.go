@@ -17,17 +17,21 @@ func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
 }
 
 // Setup creates the first (admin) account and logs it in. It fails with
-// user.ErrSetupCompleted once any user exists, even under concurrent calls.
-func (s *Service) Setup(ctx context.Context, username, password string) (AuthResult, error) {
+// user.ErrSetupCompleted once any user exists, even under concurrent calls,
+// and with ErrInvalidSetupCode unless setupCode matches the one-time code.
+func (s *Service) Setup(ctx context.Context, setupCode, username, password string) (AuthResult, error) {
 	// Cheap early exit, checked first so a closed setup always reports
-	// ErrSetupCompleted (never a validation error) and never pays for a hash.
-	// The repository re-checks atomically; that is the real guard.
+	// ErrSetupCompleted (never a code or validation error) and never pays for
+	// a hash. The repository re-checks atomically; that is the real guard.
 	needs, err := s.NeedsSetup(ctx)
 	if err != nil {
 		return AuthResult{}, err
 	}
 	if !needs {
 		return AuthResult{}, user.ErrSetupCompleted
+	}
+	if !s.setupCodes.Verify(setupCode) {
+		return AuthResult{}, ErrInvalidSetupCode
 	}
 	name, err := user.NormalizeUsername(username)
 	if err != nil {
@@ -49,5 +53,6 @@ func (s *Service) Setup(ctx context.Context, username, password string) (AuthRes
 	if err != nil {
 		return AuthResult{}, fmt.Errorf("create first admin: %w", err)
 	}
+	s.setupCodes.Clear()
 	return s.startSession(ctx, u)
 }

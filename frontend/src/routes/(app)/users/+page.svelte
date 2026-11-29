@@ -55,6 +55,50 @@
 		}
 	}
 
+	/**
+	 * Runs an admin action on `user`: success shows `done`, failures become toasts (a 404
+	 * means the account is gone, so the list is reloaded). Resolves true on success.
+	 */
+	async function act(user: User, action: () => Promise<void>, done: string): Promise<boolean> {
+		try {
+			await action();
+			toasts.success(done);
+			return true;
+		} catch (err) {
+			if (handleAdminAuthError(err)) return false;
+			toasts.error(err instanceof Error ? err.message : `Could not update “${user.username}”.`);
+			if (api.isApiError(err, 404)) await refresh({ spinner: false });
+			return false;
+		}
+	}
+
+	function replaceUser(updated: User) {
+		users = users.map((u) => (u.id === updated.id ? updated : u));
+	}
+
+	const handleSetDisabled = (user: User, disabled: boolean) =>
+		act(
+			user,
+			async () => replaceUser(await api.updateUser(user.id, { disabled })),
+			`“${user.username}” ${disabled ? 'disabled' : 'enabled'}.`
+		);
+
+	const handleResetPassword = (user: User, password: string) =>
+		act(user, () => api.resetPassword(user.id, password), 'Password reset.');
+
+	const handleRevokeSessions = (user: User) =>
+		act(user, () => api.revokeSessions(user.id), `“${user.username}” signed out everywhere.`);
+
+	const handleDelete = (user: User) =>
+		act(
+			user,
+			async () => {
+				await api.deleteUser(user.id);
+				users = users.filter((u) => u.id !== user.id);
+			},
+			`“${user.username}” deleted.`
+		);
+
 	onMount(() => refresh());
 </script>
 
@@ -92,7 +136,15 @@
 					</Button>
 				</div>
 			{:else}
-				<UserTable {users} currentUserId={auth.user?.id} {highlightId} />
+				<UserTable
+					{users}
+					currentUserId={auth.user?.id}
+					{highlightId}
+					onsetdisabled={handleSetDisabled}
+					onresetpassword={handleResetPassword}
+					onrevokesessions={handleRevokeSessions}
+					ondelete={handleDelete}
+				/>
 			{/if}
 		</Card>
 

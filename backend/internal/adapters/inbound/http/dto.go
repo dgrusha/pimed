@@ -13,10 +13,11 @@ type userDTO struct {
 	Username  string    `json:"username"`
 	Role      string    `json:"role"`
 	CreatedAt time.Time `json:"createdAt"`
+	Disabled  bool      `json:"disabled"`
 }
 
 func toUserDTO(u user.User) userDTO {
-	return userDTO{ID: u.ID, Username: u.Username, Role: string(u.Role), CreatedAt: u.CreatedAt.UTC()}
+	return userDTO{ID: u.ID, Username: u.Username, Role: string(u.Role), CreatedAt: u.CreatedAt.UTC(), Disabled: u.Disabled}
 }
 
 type userResponse struct {
@@ -52,6 +53,25 @@ type setupStatusResponse struct {
 type credentialsRequest struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+type setupRequest struct {
+	SetupCode string `json:"setupCode"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+}
+
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
+type passwordRequest struct {
+	Password string `json:"password"`
+}
+
+type updateUserRequest struct {
+	Disabled json.RawMessage `json:"disabled"` // must be exactly true or false
 }
 
 type createUserRequest struct {

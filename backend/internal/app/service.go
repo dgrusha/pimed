@@ -14,9 +14,24 @@ import (
 
 // Application errors (in addition to the domain errors).
 var (
-	ErrUnauthenticated = errors.New("authentication required")
-	ErrForbidden       = errors.New("admin privileges required")
+	ErrUnauthenticated  = errors.New("authentication required")
+	ErrForbidden        = errors.New("admin privileges required")
+	ErrInvalidSetupCode = errors.New("invalid setup code")
+	ErrSelfAction       = errors.New("you cannot disable or delete your own account")
+	ErrOwnPassword      = errors.New("use your account page to change your own password")
+	ErrWrongPassword    = errors.New("current password is incorrect")
 )
+
+// SetupCodes guards first-run setup with a one-time code, so that only
+// someone with access to the server (installer output, log or code file) can
+// create the first admin.
+type SetupCodes interface {
+	// Verify reports whether code matches the current setup code.
+	Verify(code string) bool
+	// Clear discards the code once setup is complete. Failures are handled
+	// (logged) by the implementation.
+	Clear()
+}
 
 // dummyPassword is hashed once at startup so that logins for unknown users
 // still pay the cost of one verification (blunts user enumeration by timing).
@@ -29,6 +44,7 @@ type Deps struct {
 	Hasher     user.PasswordHasher
 	Tokens     session.TokenGenerator
 	Features   feature.Repository
+	SetupCodes SetupCodes
 	Now        func() time.Time // defaults to time.Now
 	SessionTTL time.Duration
 }
@@ -41,6 +57,7 @@ type Service struct {
 	hasher     user.PasswordHasher
 	tokens     session.TokenGenerator
 	features   feature.Repository
+	setupCodes SetupCodes
 	now        func() time.Time
 	sessionTTL time.Duration
 	dummyHash  string
@@ -49,7 +66,8 @@ type Service struct {
 // New builds a Service. It hashes a dummy password once, so it may take as
 // long as one password hash.
 func New(d Deps) (*Service, error) {
-	if d.Users == nil || d.Sessions == nil || d.Hasher == nil || d.Tokens == nil || d.Features == nil {
+	if d.Users == nil || d.Sessions == nil || d.Hasher == nil || d.Tokens == nil || d.Features == nil ||
+		d.SetupCodes == nil {
 		return nil, errors.New("app: missing dependency")
 	}
 	if d.SessionTTL <= 0 {
@@ -68,6 +86,7 @@ func New(d Deps) (*Service, error) {
 		hasher:     d.Hasher,
 		tokens:     d.Tokens,
 		features:   d.Features,
+		setupCodes: d.SetupCodes,
 		now:        d.Now,
 		sessionTTL: d.SessionTTL,
 		dummyHash:  dummy,
@@ -93,6 +112,7 @@ func (s *Service) startSession(ctx context.Context, u user.User) (AuthResult, er
 	sess := session.Session{
 		TokenHash: session.HashToken(token),
 		UserID:    u.ID,
+		Epoch:     u.SessionEpoch,
 		CreatedAt: now,
 		ExpiresAt: now.Add(s.sessionTTL),
 	}

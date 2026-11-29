@@ -8,11 +8,18 @@ export interface User {
 	role: Role;
 	/** RFC 3339 timestamp. */
 	createdAt: string;
+	/** Disabled accounts cannot sign in. */
+	disabled: boolean;
 }
 
 export interface Credentials {
 	username: string;
 	password: string;
+}
+
+export interface SetupInput extends Credentials {
+	/** One-time code printed by the installer / server log. */
+	setupCode: string;
 }
 
 export interface CreateUserInput extends Credentials {

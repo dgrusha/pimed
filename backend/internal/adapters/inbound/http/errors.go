@@ -27,6 +27,18 @@ func (a *api) respondError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, app.ErrForbidden):
 		writeError(w, http.StatusForbidden, "admin privileges required")
+	case errors.Is(err, app.ErrInvalidSetupCode):
+		writeError(w, http.StatusForbidden, "invalid setup code")
+	case errors.Is(err, app.ErrWrongPassword):
+		writeError(w, http.StatusForbidden, "current password is incorrect")
+	case errors.Is(err, user.ErrNotFound):
+		writeError(w, http.StatusNotFound, "user not found")
+	case errors.Is(err, app.ErrSelfAction):
+		writeError(w, http.StatusConflict, "you cannot disable or delete your own account")
+	case errors.Is(err, app.ErrOwnPassword):
+		writeError(w, http.StatusConflict, "use your account page to change your own password")
+	case errors.Is(err, user.ErrLastAdmin):
+		writeError(w, http.StatusConflict, "at least one active admin must remain")
 	case errors.Is(err, feature.ErrUnknown):
 		writeError(w, http.StatusNotFound, "unknown feature")
 	case errors.Is(err, user.ErrSetupCompleted):

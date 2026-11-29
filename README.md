@@ -38,8 +38,13 @@ admin console. Then:
 curl -fsSL https://github.com/dgrusha/pimed/releases/latest/download/install.sh | sudo bash
 ```
 
-When it finishes it prints the address to open — `https://<pi-name>.<tailnet>.ts.net` — where
-you create the first (admin) account.
+When it finishes it prints the address to open — `https://<pi-name>.<tailnet>.ts.net` — and a
+one-time **setup code** (`XXXX-XXXX-XXXX`). Enter the code there to create the first (admin)
+account. Lost it? It stays valid until setup is done and is kept in `/var/lib/pimed/setup-code`
+(`sudo cat /var/lib/pimed/setup-code`) and in the log
+(`sudo journalctl -u pimed | grep -i 'setup code'`). If you move it with
+`PIMED_SETUP_CODE_FILE`, a path outside `/var/lib/pimed` must also be added to `ReadWritePaths=`
+in the unit.
 
 What the installer does:
 
@@ -48,7 +53,8 @@ What the installer does:
 2. creates the `pimed` system user, installs the binary to `/usr/local/bin/pimed`, writes
    `/etc/pimed/pimed.env` (first install only), creates the data directory (`/data`) and the
    database directory (`/var/lib/pimed`);
-3. installs the hardened systemd service, starts it and waits until `/api/health` answers;
+3. installs the hardened systemd service, starts it, waits until `/api/health` answers and reads
+   the setup code while setup is still open (once an account exists there is none);
 4. if Tailscale is running: installs Caddy (apt), allows it to fetch the `*.ts.net` certificate
    (`TS_PERMIT_CERT_UID=caddy`), writes `/etc/caddy/Caddyfile` bound to the Pi's Tailscale IP only
    (an existing Caddyfile is backed up first), and makes Caddy start after Tailscale.
@@ -124,7 +130,9 @@ sudo systemctl reload caddy
 ```
 
 Open `https://<pi-name>.<tailnet>.ts.net` from a device on your tailnet and create the first
-(admin) account. MagicDNS and HTTPS certificates must be enabled in the Tailscale admin console.
+(admin) account with the setup code from `sudo cat /var/lib/pimed/setup-code` (also in
+`sudo journalctl -u pimed | grep -i 'setup code'`). MagicDNS and HTTPS certificates must be
+enabled in the Tailscale admin console.
 
 #### Updating a manual install
 
@@ -161,7 +169,7 @@ Docker runs two containers that work together:
 | Volume | Mounted at | Contains |
 |---|---|---|
 | `pimed-data` (or `PIMED_DATA_PATH`) | `/data` | Your files and media |
-| `pimed-db` | `/var/lib/pimed` | SQLite database (users, sessions) |
+| `pimed-db` | `/var/lib/pimed` | SQLite database (users, sessions) and, until setup is done, the setup code |
 | `caddy-data`, `caddy-config` | Caddy | TLS certificates and Caddy state |
 
 Volumes survive `docker compose down` and image rebuilds. `docker compose down -v` deletes them —
@@ -178,16 +186,23 @@ docker compose up -d --build
 Open <http://localhost> — or, from another device on the same network (e.g. a laptop),
 `http://<this computer's LAN IP>` (Windows: `ipconfig`, Linux/macOS: `ip addr` / `ipconfig getifaddr en0`).
 On Windows the firewall must allow Docker Desktop on the network's profile (Docker Desktop
-normally adds this rule itself). The first visit shows **Create the first account** — that account
-becomes the admin, and setup then closes for good. The admin adds further users on the
-**Users** page.
+normally adds this rule itself). The first visit shows **Welcome to PiMed** — create the first
+account there; it becomes the admin, and setup then closes for good. It asks for the one-time
+**setup code**, which the server prints to its log on startup:
+
+```sh
+docker compose logs pimed | grep -i 'setup code'
+```
+
+The admin adds further users, disables or deletes accounts, resets passwords and signs
+devices out on the **Users** page; everyone can change their own password and sign out other
+devices on the **Account** page (click your name in the top bar).
 
 If port 80 is taken, choose another: `PIMED_HTTP_PORT=8080 docker compose up -d` (PowerShell:
 `$env:PIMED_HTTP_PORT=8080; docker compose up -d`), then open <http://localhost:8080>.
 
 The local defaults (`PIMED_SITE=:80`) use plain HTTP and therefore non-`Secure` cookies — fine on a
-trusted home network for testing, never on an untrusted one. Until the first account exists,
-anyone who can reach the page can create the admin, so create it right away.
+trusted home network for testing, never on an untrusted one.
 
 ### Deploy on the Raspberry Pi (Tailscale + HTTPS)
 
@@ -205,7 +220,8 @@ anyone who can reach the page can create the admin, so create it right away.
    ```sh
    docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --build
    ```
-4. On your iPhone (Tailscale connected) open `https://pimed.your-tailnet.ts.net`.
+4. On your iPhone (Tailscale connected) open `https://pimed.your-tailnet.ts.net` and create the
+   admin account with the setup code from `docker compose logs pimed | grep -i 'setup code'`.
 
 The image builds natively on the Pi (arm64). To build on a PC for the Pi instead:
 `docker buildx build --platform linux/arm64 -t pimed:latest .`

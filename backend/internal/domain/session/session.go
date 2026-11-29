@@ -9,14 +9,23 @@ import (
 	"time"
 )
 
-// ErrNotFound is returned when a session does not exist.
-var ErrNotFound = errors.New("session not found")
+// Session errors.
+var (
+	// ErrNotFound is returned when a session does not exist.
+	ErrNotFound = errors.New("session not found")
+	// ErrUnknownUser is returned when creating a session for a user that does
+	// not exist (e.g. deleted meanwhile).
+	ErrUnknownUser = errors.New("session user does not exist")
+)
 
 // Session binds an opaque client token to a user. Only the SHA-256 hash of
 // the token is stored.
 type Session struct {
 	TokenHash string
 	UserID    int64
+	// Epoch is the user's session epoch when the session was created; the
+	// session is revoked once the user's epoch moves on.
+	Epoch     int64
 	CreatedAt time.Time
 	ExpiresAt time.Time
 }
@@ -32,11 +41,14 @@ func HashToken(token string) string {
 
 // Repository persists sessions.
 type Repository interface {
+	// Create returns ErrUnknownUser if the user does not exist.
 	Create(ctx context.Context, s Session) error
 	// Get returns ErrNotFound if absent.
 	Get(ctx context.Context, tokenHash string) (Session, error)
 	// Delete is a no-op if the session does not exist.
 	Delete(ctx context.Context, tokenHash string) error
+	// DeleteStale removes the user's sessions from epochs before epoch.
+	DeleteStale(ctx context.Context, userID, epoch int64) error
 	// DeleteExpired removes sessions expired at now and returns the count.
 	DeleteExpired(ctx context.Context, now time.Time) (int64, error)
 }

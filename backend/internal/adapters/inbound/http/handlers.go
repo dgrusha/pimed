@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"strconv"
+	"time"
 
 	"pimed/internal/app"
 	"pimed/internal/domain/feature"
@@ -21,12 +23,32 @@ func (a *api) setupStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) setup(w http.ResponseWriter, r *http.Request) {
-	var req credentialsRequest
+	var req setupRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		a.respondError(w, r, err)
 		return
 	}
-	res, err := a.svc.Setup(r.Context(), req.Username, req.Password)
+
+	// Wrong setup codes count as failed logins of the client IP.
+	ip := a.ips.clientIP(r)
+	attempt, retry, ok := a.limiter.Acquire("ip:" + ip)
+	if !ok {
+		// A closed setup still answers 409 first (docs/api.md).
+		if needs, err := a.svc.NeedsSetup(r.Context()); err == nil && !needs {
+			a.respondError(w, r, user.ErrSetupCompleted)
+			return
+		}
+		a.log.InfoContext(r.Context(), "setup rate limited", "ip", ip)
+		tooManyAttempts(w, retry, "too many attempts, try again later")
+		return
+	}
+	res, err := a.svc.Setup(r.Context(), req.SetupCode, req.Username, req.Password)
+	if errors.Is(err, app.ErrInvalidSetupCode) {
+		attempt.Fail()
+		a.log.WarnContext(r.Context(), "setup with invalid setup code", "ip", ip)
+	} else {
+		attempt.Release()
+	}
 	if err != nil {
 		a.respondError(w, r, err)
 		return
@@ -55,8 +77,7 @@ func (a *api) login(w http.ResponseWriter, r *http.Request) {
 	attempt, retry, ok := a.limiter.Acquire(keys...)
 	if !ok {
 		a.log.InfoContext(r.Context(), "login rate limited", "ip", ip)
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
-		writeError(w, http.StatusTooManyRequests, "too many login attempts, try again later")
+		tooManyAttempts(w, retry, "too many login attempts, try again later")
 		return
 	}
 
@@ -99,6 +120,55 @@ func (a *api) logout(w http.ResponseWriter, r *http.Request) {
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
 	u, _ := userFrom(r.Context())
 	writeJSON(w, http.StatusOK, userResponse{User: toUserDTO(u)})
+}
+
+func (a *api) changePassword(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	var req changePasswordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	// Gated by a per-account key, so failed logins by strangers cannot block a
+	// signed-in user. Wrong current passwords also count as failed logins of
+	// the username, so a stolen session cannot be used to guess the password.
+	key := "pw:" + strconv.FormatInt(actor.ID, 10)
+	attempt, retry, ok := a.limiter.Acquire(key)
+	if !ok {
+		a.log.InfoContext(r.Context(), "password change rate limited", "user", actor.Username)
+		tooManyAttempts(w, retry, "too many attempts, try again later")
+		return
+	}
+	res, err := a.svc.ChangePassword(r.Context(), actor, req.CurrentPassword, req.NewPassword)
+	switch {
+	case err == nil:
+		attempt.Succeed(key)
+	case errors.Is(err, app.ErrWrongPassword):
+		attempt.Fail()
+		a.limiter.AddFailure("u:" + actor.Username)
+		a.log.InfoContext(r.Context(), "password change with wrong current password", "user", actor.Username)
+	default:
+		attempt.Release()
+	}
+	if err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "password changed", "user", actor.Username)
+	a.cookies.set(w, res.Token, res.ExpiresAt) // all old sessions were revoked
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	res, err := a.svc.RevokeOtherSessions(r.Context(), actor)
+	if err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "other sessions revoked", "user", actor.Username)
+	a.cookies.set(w, res.Token, res.ExpiresAt) // the current session was rotated
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (a *api) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -164,13 +234,8 @@ func (a *api) setFeature(w http.ResponseWriter, r *http.Request) {
 		a.respondError(w, r, err)
 		return
 	}
-	// Decoded by hand so that missing, null and non-boolean values share one message.
-	var enabled bool
-	switch string(req.Enabled) {
-	case "true":
-		enabled = true
-	case "false":
-	default:
+	enabled, ok := parseBool(req.Enabled)
+	if !ok {
 		writeError(w, http.StatusBadRequest, `"enabled" must be true or false`)
 		return
 	}
@@ -181,4 +246,109 @@ func (a *api) setFeature(w http.ResponseWriter, r *http.Request) {
 	}
 	a.log.InfoContext(r.Context(), "feature toggled", "feature", f.Key, "enabled", f.Enabled, "by", actor.Username)
 	writeJSON(w, http.StatusOK, featureResponse{Feature: toFeatureDTO(f)})
+}
+
+func (a *api) updateUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	var req updateUserRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	disabled, ok := parseBool(req.Disabled)
+	if !ok {
+		writeError(w, http.StatusBadRequest, `"disabled" must be true or false`)
+		return
+	}
+	id, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	u, err := a.svc.SetUserDisabled(r.Context(), actor, id, disabled)
+	if err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "user updated", "user", u.Username, "disabled", u.Disabled, "by", actor.Username)
+	writeJSON(w, http.StatusOK, userResponse{User: toUserDTO(u)})
+}
+
+func (a *api) deleteUser(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	id, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	if err := a.svc.DeleteUser(r.Context(), actor, id); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "user deleted", "id", id, "by", actor.Username)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) resetPassword(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	var req passwordRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	id, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	if err := a.svc.ResetPassword(r.Context(), actor, id, req.Password); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "password reset", "id", id, "by", actor.Username)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) revokeUserSessions(w http.ResponseWriter, r *http.Request) {
+	actor, _ := userFrom(r.Context())
+	id, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	if err := a.svc.RevokeUserSessions(r.Context(), actor, id); err != nil {
+		a.respondError(w, r, err)
+		return
+	}
+	a.log.InfoContext(r.Context(), "user sessions revoked", "id", id, "by", actor.Username)
+	if id == actor.ID {
+		a.cookies.clear(w) // signed out here too
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// userID parses the {id} path value. Anything but a canonical positive
+// integer answers 404, like an unknown id.
+func userID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	s := r.PathValue("id")
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != s {
+		writeError(w, http.StatusNotFound, "user not found")
+		return 0, false
+	}
+	return id, true
+}
+
+// parseBool accepts exactly the JSON literals true and false, so missing,
+// null and non-boolean values can share one error message.
+func parseBool(raw json.RawMessage) (value, ok bool) {
+	switch string(raw) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
+}
+
+// tooManyAttempts answers 429 with Retry-After in whole seconds.
+func tooManyAttempts(w http.ResponseWriter, retry time.Duration, msg string) {
+	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(retry.Seconds()))))
+	writeError(w, http.StatusTooManyRequests, msg)
 }

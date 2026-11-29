@@ -32,6 +32,10 @@ type User struct {
 	PasswordHash string
 	Role         Role
 	CreatedAt    time.Time
+	// Disabled accounts cannot sign in and their sessions are rejected.
+	Disabled bool
+	// SessionEpoch is the epoch valid sessions must carry (see Repository).
+	SessionEpoch int64
 }
 
 // IsAdmin reports whether the user has admin privileges.

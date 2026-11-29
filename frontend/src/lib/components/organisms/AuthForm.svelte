@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 	import type { Credentials } from '$lib/api';
 	import { validateConfirm, validatePassword, validateUsername } from '$lib/validation';
 	import Button from '../atoms/Button.svelte';
@@ -8,8 +8,8 @@
 
 	/**
 	 * Username/password form shared by first-run setup and login.
-	 * - `setup` mode: confirm field, full client-side validation (mirrors the API contract),
-	 *   `new-password` autocomplete.
+	 * - `setup` mode: setup code and confirm fields, full client-side validation (mirrors the
+	 *   API contract), `new-password` autocomplete.
 	 * - `login` mode: only checks that both fields are filled, `current-password` autocomplete.
 	 * The page owns the API call; this component owns field state and the submitting flag.
 	 */
@@ -18,14 +18,28 @@
 		submitLabel: string;
 		/** Form-level error from the server (shown above the submit button). */
 		error?: string | null;
+		/** Server rejection of the setup code; shown on that field until the code is edited. */
+		setupCodeError?: string | null;
 		/** Informational message shown above the fields (e.g. after a redirect). */
 		notice?: string | null;
-		onsubmit: (credentials: Credentials) => Promise<void>;
+		/** `setupCode` is '' in login mode. */
+		onsubmit: (credentials: Credentials, setupCode: string) => Promise<void>;
 		footer?: Snippet;
 	}
 
-	let { mode, submitLabel, error = null, notice = null, onsubmit, footer }: Props = $props();
+	let {
+		mode,
+		submitLabel,
+		error = null,
+		setupCodeError = null,
+		notice = null,
+		onsubmit,
+		footer
+	}: Props = $props();
 
+	let setupCode = $state('');
+	/** The code as last submitted, so a server rejection clears once the code is edited. */
+	let submittedCode = $state('');
 	let username = $state('');
 	let password = $state('');
 	let confirm = $state('');
@@ -36,19 +50,31 @@
 	let errors = $derived.by(() => {
 		if (mode === 'login') {
 			return {
+				setupCode: null,
 				username: username.trim() ? null : 'Enter your username.',
 				password: password ? null : 'Enter your password.',
 				confirm: null
 			};
 		}
 		return {
+			setupCode: setupCode.trim() ? null : 'Enter the setup code.',
 			username: validateUsername(username.trim()),
 			password: validatePassword(password),
 			confirm: validateConfirm(password, confirm)
 		};
 	});
 
-	let valid = $derived(!errors.username && !errors.password && !errors.confirm);
+	let valid = $derived(
+		!errors.setupCode && !errors.username && !errors.password && !errors.confirm
+	);
+
+	let setupCodeFieldError = $derived(
+		setupCodeError && setupCode.trim() === submittedCode
+			? setupCodeError
+			: attempted
+				? errors.setupCode
+				: null
+	);
 
 	let form: HTMLFormElement;
 
@@ -62,10 +88,15 @@
 			return;
 		}
 		submitting = true;
+		submittedCode = setupCode.trim();
 		try {
-			await onsubmit({ username: username.trim(), password });
+			await onsubmit({ username: username.trim(), password }, submittedCode);
 		} finally {
 			submitting = false;
+		}
+		if (setupCodeFieldError) {
+			await tick(); // the field is enabled again
+			form.querySelector<HTMLInputElement>('input[name="setup-code"]')?.focus();
 		}
 	}
 </script>
@@ -73,6 +104,22 @@
 <form class="form" bind:this={form} onsubmit={handleSubmit} novalidate>
 	{#if notice}
 		<Alert kind="info">{notice}</Alert>
+	{/if}
+
+	{#if mode === 'setup'}
+		<FormField
+			label="Setup code"
+			name="setup-code"
+			bind:value={setupCode}
+			error={setupCodeFieldError}
+			hint={setupCodeHint}
+			autocomplete="one-time-code"
+			autocapitalize="characters"
+			enterkeyhint="next"
+			maxlength={32}
+			required
+			disabled={submitting}
+		/>
 	{/if}
 
 	<FormField
@@ -126,6 +173,12 @@
 		<div class="footer">{@render footer()}</div>
 	{/if}
 </form>
+
+{#snippet setupCodeHint()}
+	Printed by the installer. Also in the server log:
+	<code>sudo journalctl -u pimed | grep -i 'setup code'</code> or
+	<code>docker compose logs pimed</code>.
+{/snippet}
 
 <style>
 	.form {
