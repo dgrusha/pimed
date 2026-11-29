@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"pimed/internal/app"
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/user"
 )
 
@@ -26,6 +27,8 @@ func (a *api) respondError(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusUnauthorized, "authentication required")
 	case errors.Is(err, app.ErrForbidden):
 		writeError(w, http.StatusForbidden, "admin privileges required")
+	case errors.Is(err, feature.ErrUnknown):
+		writeError(w, http.StatusNotFound, "unknown feature")
 	case errors.Is(err, user.ErrSetupCompleted):
 		writeError(w, http.StatusConflict, "setup already completed")
 	case errors.Is(err, user.ErrUsernameTaken):

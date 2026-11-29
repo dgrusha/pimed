@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"pimed/internal/app"
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/user"
 )
 
@@ -24,6 +25,8 @@ type Service interface {
 	CurrentUser(ctx context.Context, token string) (user.User, error)
 	CreateUser(ctx context.Context, actor user.User, in app.CreateUserInput) (user.User, error)
 	ListUsers(ctx context.Context, actor user.User) ([]user.User, error)
+	ListFeatures(ctx context.Context, actor user.User) ([]feature.Feature, error)
+	SetFeatureEnabled(ctx context.Context, actor user.User, key feature.Key, enabled bool) (feature.Feature, error)
 }
 
 // Options configure the HTTP adapter.
@@ -76,6 +79,8 @@ func NewHandler(svc Service, opts Options) http.Handler {
 	mux.Handle("GET /api/auth/me", a.authenticated(http.HandlerFunc(a.me)))
 	mux.Handle("GET /api/users", a.authenticated(requireAdmin(http.HandlerFunc(a.listUsers))))
 	mux.Handle("POST /api/users", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.createUser)))))
+	mux.Handle("GET /api/features", a.authenticated(http.HandlerFunc(a.listFeatures)))
+	mux.Handle("PATCH /api/features/{key}", withJSONReadDeadline(a.authenticated(requireAdmin(http.HandlerFunc(a.setFeature)))))
 
 	root := http.NewServeMux()
 	root.Handle("/api/", apiHeaders(jsonFallbacks(mux, requireJSON(mux))))

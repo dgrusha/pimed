@@ -107,6 +107,6 @@ export function routeFor(pathname: string): string | null {
 	if (!auth.user) return path === '/login' ? null : '/login';
 
 	if (path === '/login' || path === '/setup') return '/';
-	if (path === '/users' && !auth.isAdmin) return '/';
+	if ((path === '/users' || path === '/tabs') && !auth.isAdmin) return '/';
 	return null;
 }

@@ -1,8 +1,16 @@
 import { request } from './client';
-import type { CreateUserInput, Credentials, SetupStatus, User } from './types';
+import type { CreateUserInput, Credentials, Feature, FeatureKey, SetupStatus, User } from './types';
 
 export { ApiError, isApiError, onUnauthorized, UNREACHABLE_MESSAGE } from './client';
-export type { CreateUserInput, Credentials, Role, SetupStatus, User } from './types';
+export type {
+	CreateUserInput,
+	Credentials,
+	Feature,
+	FeatureKey,
+	Role,
+	SetupStatus,
+	User
+} from './types';
 
 // ── First-run setup ────────────────────────────────────
 export function setupStatus(): Promise<SetupStatus> {
@@ -40,4 +48,17 @@ export async function listUsers(): Promise<User[]> {
 export async function createUser(input: CreateUserInput): Promise<User> {
 	const { user } = await request<{ user: User }>('POST', '/users', input);
 	return user;
+}
+
+// ── Features ───────────────────────────────────────────
+export async function listFeatures(): Promise<Feature[]> {
+	const { features } = await request<{ features: Feature[] }>('GET', '/features');
+	return features;
+}
+
+export async function setFeatureEnabled(key: FeatureKey, enabled: boolean): Promise<Feature> {
+	const { feature } = await request<{ feature: Feature }>('PATCH', `/features/${key}`, {
+		enabled
+	});
+	return feature;
 }

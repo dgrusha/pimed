@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"time"
 
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/user"
 )
 
@@ -25,6 +27,24 @@ type usersResponse struct {
 	Users []userDTO `json:"users"`
 }
 
+type featureDTO struct {
+	Key       string `json:"key"`
+	Available bool   `json:"available"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func toFeatureDTO(f feature.Feature) featureDTO {
+	return featureDTO{Key: string(f.Key), Available: f.Available, Enabled: f.Enabled}
+}
+
+type featureResponse struct {
+	Feature featureDTO `json:"feature"`
+}
+
+type featuresResponse struct {
+	Features []featureDTO `json:"features"`
+}
+
 type setupStatusResponse struct {
 	NeedsSetup bool `json:"needsSetup"`
 }
@@ -38,4 +58,8 @@ type createUserRequest struct {
 	Username string  `json:"username"`
 	Password string  `json:"password"`
 	Role     *string `json:"role"` // nil when omitted (defaults to "user")
+}
+
+type setFeatureRequest struct {
+	Enabled json.RawMessage `json:"enabled"` // must be exactly true or false
 }

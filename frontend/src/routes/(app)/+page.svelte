@@ -1,42 +1,92 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import * as api from '$lib/api';
+	import type { Feature, FeatureKey } from '$lib/api';
 	import { auth } from '$lib/stores/auth.svelte';
-	import { toasts } from '$lib/stores/toast.svelte';
-	import type { IconName } from '$lib/components/atoms/Icon.svelte';
+	import { FEATURE_INFO, FEATURE_KEYS, featuresByKey } from '$lib/features';
+	import Button from '$lib/components/atoms/Button.svelte';
 	import Heading from '$lib/components/atoms/Heading.svelte';
+	import Icon, { type IconName } from '$lib/components/atoms/Icon.svelte';
 	import Text from '$lib/components/atoms/Text.svelte';
+	import Alert from '$lib/components/molecules/Alert.svelte';
 	import Tile from '$lib/components/molecules/Tile.svelte';
 	import CardRow from '$lib/components/organisms/CardRow.svelte';
 
 	interface TileDef {
+		id: string;
 		title: string;
 		description: string;
 		icon: IconName;
 		hue: number;
-		href?: string;
+		href: string;
+		disabled?: boolean;
+		loading?: boolean;
+		badge?: string;
 	}
 
-	const comingSoon: TileDef[] = [
-		{ title: 'Files', description: 'Browse, upload & download', icon: 'files', hue: 215 },
-		{ title: 'Videos', description: 'Your movies and clips', icon: 'video', hue: 345 },
-		{ title: 'Music', description: 'Albums and playlists', icon: 'music', hue: 285 },
-		{ title: 'Devices', description: 'Connected laptops & phones', icon: 'devices', hue: 165 },
-		{ title: 'Console', description: 'Terminal into the Pi', icon: 'terminal', hue: 30 }
-	];
+	let features = $state<Partial<Record<FeatureKey, Feature>>>({});
+	let loading = $state(true);
+	let loadError = $state<string | null>(null);
+	let loadSeq = 0;
 
-	let tiles = $derived<TileDef[]>(
-		auth.isAdmin
+	function featureTile(key: FeatureKey): TileDef {
+		const f = features[key];
+		let badge: string | undefined;
+		if (f && !f.enabled) badge = 'Turned off';
+		else if (f && !f.available) badge = 'Coming soon';
+		return {
+			id: key,
+			...FEATURE_INFO[key],
+			href: `/${key}`,
+			// Unknown state (load failed, or a key the server did not send) is not clickable.
+			disabled: !f?.available || !f.enabled,
+			loading,
+			badge
+		};
+	}
+
+	let tiles = $derived<TileDef[]>([
+		...FEATURE_KEYS.map(featureTile),
+		...(auth.isAdmin
 			? [
-					...comingSoon,
 					{
+						id: 'users',
 						title: 'Users',
 						description: 'Manage accounts',
-						icon: 'users',
+						icon: 'users' as const,
 						hue: 200,
 						href: '/users'
+					},
+					{
+						id: 'tabs',
+						title: 'Tabs',
+						description: 'Turn features on or off',
+						icon: 'sliders' as const,
+						hue: 250,
+						href: '/tabs'
 					}
 				]
-			: comingSoon
-	);
+			: [])
+	]);
+
+	async function load() {
+		const seq = ++loadSeq; // only the latest load may update state
+		loading = true;
+		loadError = null;
+		try {
+			const list = await api.listFeatures();
+			if (seq === loadSeq) features = featuresByKey(list);
+		} catch (err) {
+			// 401 is handled centrally (the session expires); otherwise tiles stay disabled.
+			if (seq === loadSeq && !api.isApiError(err, 401)) {
+				loadError = err instanceof Error ? err.message : 'Could not load features.';
+			}
+		} finally {
+			if (seq === loadSeq) loading = false;
+		}
+	}
+
+	onMount(load);
 
 	function greeting(): string {
 		const h = new Date().getHours();
@@ -58,27 +108,29 @@
 		<Text tone="secondary">Your private media, right here on your Pi.</Text>
 	</header>
 
-	<CardRow label="Library">
-		{#each tiles as tile (tile.title)}
+	{#if loadError}
+		<div class="error">
+			<Alert kind="error">{loadError}</Alert>
+			<Button variant="secondary" size="sm" onclick={load}>
+				<Icon name="refresh" size={16} />
+				Retry
+			</Button>
+		</div>
+	{/if}
+
+	<CardRow label="Library" busy={loading}>
+		{#each tiles as tile (tile.id)}
 			<li>
-				{#if tile.href}
-					<Tile
-						title={tile.title}
-						description={tile.description}
-						icon={tile.icon}
-						hue={tile.hue}
-						href={tile.href}
-					/>
-				{:else}
-					<Tile
-						title={tile.title}
-						description={tile.description}
-						icon={tile.icon}
-						hue={tile.hue}
-						badge="Coming soon"
-						onclick={() => toasts.show(`${tile.title} is coming soon.`)}
-					/>
-				{/if}
+				<Tile
+					title={tile.title}
+					description={tile.description}
+					icon={tile.icon}
+					hue={tile.hue}
+					href={tile.href}
+					disabled={tile.disabled}
+					loading={tile.loading}
+					badge={tile.badge}
+				/>
 			</li>
 		{/each}
 	</CardRow>
@@ -97,6 +149,14 @@
 		gap: var(--space-2);
 		padding: 0 var(--gutter);
 		animation: rise var(--duration-slow) var(--ease-out) both;
+	}
+
+	.error {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: var(--space-3);
+		padding: 0 var(--gutter);
 	}
 
 	.hero :global(.eyebrow) {

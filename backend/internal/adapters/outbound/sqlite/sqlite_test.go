@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"pimed/internal/domain/feature"
 	"pimed/internal/domain/session"
 	"pimed/internal/domain/user"
 )
@@ -40,7 +41,7 @@ func TestMigrateIdempotentAndPragmas(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 1 {
+		if err := db.QueryRow(`SELECT MAX(version) FROM schema_migrations`).Scan(&version); err != nil || version != 2 {
 			t.Fatalf("version = %d, %v", version, err)
 		}
 		var mode string
@@ -102,6 +103,31 @@ func TestUserRepository(t *testing.T) {
 	list, err := repo.List(ctx)
 	if err != nil || len(list) != 2 || list[0].ID != admin.ID || list[1].ID != bob.ID {
 		t.Fatalf("List = %+v, %v", list, err)
+	}
+}
+
+func TestFeatureRepository(t *testing.T) {
+	ctx := context.Background()
+	repo := NewFeatureRepository(openTest(t))
+
+	if states, err := repo.EnabledStates(ctx); err != nil || len(states) != 0 {
+		t.Fatalf("EnabledStates = %v, %v", states, err)
+	}
+	for _, step := range []struct {
+		key     feature.Key
+		enabled bool
+	}{{feature.Music, false}, {feature.Files, true}, {feature.Music, true}, {feature.Music, false}} {
+		if err := repo.SetEnabled(ctx, step.key, step.enabled, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	states, err := repo.EnabledStates(ctx)
+	if err != nil || len(states) != 2 || states[feature.Music] || !states[feature.Files] {
+		t.Fatalf("EnabledStates = %v, %v", states, err)
+	}
+	var updated int64
+	if err := repo.db.QueryRow(`SELECT updated_at FROM feature_settings WHERE key = 'music'`).Scan(&updated); err != nil || updated != t0.Unix() {
+		t.Fatalf("updated_at = %d, %v", updated, err)
 	}
 }
 
